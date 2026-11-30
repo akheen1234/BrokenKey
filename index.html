@@ -72,10 +72,11 @@
       <div id="passage" class="passage" aria-label="Text to type"></div>
       <label class="sr-only" for="typing-input">Type the passage here</label>
       <textarea id="typing-input" class="typing-input" rows="3" placeholder="Start typing to begin, or press Start…" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
-      <div class="input-hint"><span>TIP: Accuracy matters as much as speed.</span><span class="input-warning">INPUT BUFFER // VOLATILE</span><span><kbd>Backspace</kbd> to correct</span></div>
+      <div class="input-hint"><span>TIP: Accuracy matters as much as speed.</span><span class="input-warning">INPUT BUFFER // VOLATILE</span><span><kbd>Backspace</kbd> to correct · <kbd>Esc</kbd> to pause</span></div>
       <div id="result" class="result hidden" role="status"></div>
       <div class="controls">
         <button id="start-btn" class="btn btn-primary" type="button">▶ Start test</button>
+        <button id="pause-btn" class="btn btn-secondary" type="button" disabled>❚❚ Pause</button>
         <button id="stop-btn" class="btn btn-secondary hidden" type="button">■ Finish run</button>
         <button id="reset-btn" class="btn btn-secondary" type="button">↻ Reset</button>
         <button id="next-btn" class="btn btn-secondary" type="button">Next passage ↗</button>

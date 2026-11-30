@@ -19,6 +19,7 @@ const passageEl = $('passage'),
   resultEl = $('result'),
   startBtn = $('start-btn'),
   stopBtn = $('stop-btn'),
+  pauseBtn = $('pause-btn'),
   resetBtn = $('reset-btn'),
   nextBtn = $('next-btn'),
   replayBtn = $('replay-btn'),
@@ -42,8 +43,20 @@ let currentPassage = '',
   startTime = null;
 let isLearningSession = false;
 let learningSessionCompleteHandler = null;
-let testState = 'READY';   // 'READY' | 'RUNNING' | 'COMPLETED'
+let testState = 'READY';   // 'READY' | 'RUNNING' | 'PAUSED' | 'COMPLETED'
 let finishTimeout = null;
+let pausedTotalMs = 0;      // total time spent paused during this run
+let pauseStartedAt = null;  // timestamp of the current pause, or null
+let lastTickAt = 0;         // when the 1s countdown last ticked (virtual while resuming)
+let tickPhaseMs = 0;        // ms already elapsed inside the current second when paused
+let resumeTimeout = null;   // delays the first tick after resume so the second stays aligned
+
+// Elapsed time excluding paused time. Frozen while paused.
+function getActiveElapsedMs() {
+  if (!startTime) return 0;
+  const end = pauseStartedAt !== null ? pauseStartedAt : Date.now();
+  return Math.max(0, end - startTime - pausedTotalMs);
+}
 
 let lastResultSummary = '';
 
@@ -263,7 +276,7 @@ function drawGraph() {
 
 function recordGraphSample() {
   const elapsedSec = timeLimit === 0
-    ? (startTime ? Math.floor((Date.now() - startTime) / 1000) : timeLeft)
+    ? (startTime ? Math.floor(getActiveElapsedMs() / 1000) : timeLeft)
     : (timeLimit - timeLeft);
   if (elapsedSec <= 0 && wpmHistory.length === 0) {
     wpmHistory.push({ time: 0, wpm: 0 });
@@ -322,6 +335,7 @@ function handlePaste() {
 }
 
 function handleKeyDown(event) {
+  if (testState === 'PAUSED') return;
   // Allow default Backspace behavior so users can correct typos (coordinates with PR #36)
   if (event.key === 'Backspace') {
     return;
@@ -355,6 +369,7 @@ function handleKeyDown(event) {
 }
 
 function handleInput(event) {
+  if (testState === 'PAUSED') return;   // typing is blocked while paused
   const typed = inputEl.value;
   if (testState === 'READY' && !isTyping && typed.length > 0) startTest();
   const wasPasted = Boolean(
@@ -422,7 +437,7 @@ function handleInput(event) {
 
   if (isTyping && !isLearningSession && startTime && typeof sessionReplayEvents !== 'undefined') {
     sessionReplayEvents.push({
-      t: Date.now() - startTime,
+      t: getActiveElapsedMs(),
       val: typed,
       cursor: (inputEl && inputEl.selectionStart !== undefined) ? inputEl.selectionStart : typed.length,
       wpm: calculateWPM(),
@@ -454,7 +469,7 @@ if (typeof document !== 'undefined' && document.addEventListener) {
 
 function calculateWPM() {
   if (!startTime) return 0;
-  const elapsedSec = (Date.now() - startTime) / 1000;
+  const elapsedSec = getActiveElapsedMs() / 1000;
   if (elapsedSec < 1.0) return 0; // Warmup guard to prevent division-by-near-zero spike
   const elapsedMin = elapsedSec / 60;
   return Math.round(totalTyped / 5 / elapsedMin);
@@ -486,12 +501,17 @@ function startTest() {
   inputEl.disabled = false;
   startBtn.disabled = true;
   startTimer();
+  updatePauseUI();
 }
 
 function startTimer() {
   clearInterval(timer);
   isTyping = true;
+  clearTimeout(resumeTimeout);
+  resumeTimeout = null;
   startTime = Date.now();
+  pausedTotalMs = 0;
+  pauseStartedAt = null;
   timeLeft = timeLimit === 0 ? 0 : timeLimit;
   sessionReplayEvents = isLearningSession ? [] : [{ t: 0, val: '', cursor: 0, wpm: 0, errors: 0 }];
   if (replayBtn) replayBtn.classList.add('hidden');
@@ -508,24 +528,79 @@ function startTimer() {
     return;
   }
 
-  timer = setInterval(() => {
-    if (timeLimit === 0) {
-      timeLeft++;
-      timeEl.innerHTML = `${timeLeft}<span class="unit">s</span>`;
-      wpmEl.textContent = calculateWPM();
-      recordGraphSample();
-    } else {
-      timeLeft--;
-      if (timeLeft <= 0) {
-        timeLeft = 0;
-        clearInterval(timer);
-        finishTimeout = setTimeout(finishTest, 120);
-      }
-      timeEl.innerHTML = `${timeLeft}<span class="unit">s</span>`;
-      wpmEl.textContent = calculateWPM();
-      recordGraphSample();
+  lastTickAt = Date.now();
+  timer = setInterval(timerTick, 1000);
+}
+
+function timerTick() {
+  lastTickAt = Date.now();
+  if (timeLimit === 0) {
+    timeLeft++;
+    timeEl.innerHTML = `${timeLeft}<span class="unit">s</span>`;
+    wpmEl.textContent = calculateWPM();
+    recordGraphSample();
+  } else {
+    timeLeft--;
+    if (timeLeft <= 0) {
+      timeLeft = 0;
+      clearInterval(timer);
+      finishTimeout = setTimeout(finishTest, 120);
     }
-  }, 1000);
+    timeEl.innerHTML = `${timeLeft}<span class="unit">s</span>`;
+    wpmEl.textContent = calculateWPM();
+    recordGraphSample();
+  }
+}
+
+function updatePauseUI() {
+  if (isBrowser && document.body && document.body.classList) {
+    document.body.classList.toggle('is-paused', testState === 'PAUSED');
+  }
+  if (!pauseBtn) return;
+  pauseBtn.disabled = !(!isLearningSession && (testState === 'RUNNING' || testState === 'PAUSED'));
+  pauseBtn.textContent = testState === 'PAUSED' ? '▶ Resume' : '❚❚ Pause';
+}
+
+function pauseTest() {
+  if (testState !== 'RUNNING' || isLearningSession || !isTyping) return false;
+  if (timeLimit !== 0 && timeLeft <= 0) return false;
+  testState = 'PAUSED';
+  pauseStartedAt = Date.now();
+  tickPhaseMs = Math.min(999, Math.max(0, pauseStartedAt - lastTickAt));
+  clearInterval(timer);
+  timer = null;
+  clearTimeout(resumeTimeout);
+  resumeTimeout = null;
+  if (inputEl) inputEl.readOnly = true;
+  if (statusEl) statusEl.textContent = 'PAUSED';
+  updatePauseUI();
+  return true;
+}
+
+function resumeTest() {
+  if (testState !== 'PAUSED') return false;
+  const now = Date.now();
+  pausedTotalMs += now - pauseStartedAt;
+  pauseStartedAt = null;
+  testState = 'RUNNING';
+  lastTickAt = now - tickPhaseMs;
+  clearInterval(timer);
+  clearTimeout(resumeTimeout);
+  // Finish the second that was interrupted, then continue on a normal 1s interval.
+  resumeTimeout = setTimeout(() => {
+    resumeTimeout = null;
+    if (testState !== 'RUNNING') return;
+    timerTick();
+    if (testState === 'RUNNING' && !finishTimeout) timer = setInterval(timerTick, 1000);
+  }, 1000 - tickPhaseMs);
+  if (inputEl) { inputEl.readOnly = false; inputEl.focus(); }
+  if (statusEl) statusEl.textContent = timeLimit === 0 ? 'FREE RUN (UNTIMED)' : 'TEST IN PROGRESS';
+  updatePauseUI();
+  return true;
+}
+
+function togglePause() {
+  return testState === 'PAUSED' ? resumeTest() : pauseTest();
 }
 
 
@@ -534,17 +609,20 @@ function finishTest() {
   testState = 'COMPLETED';
   if (timer) clearInterval(timer);
   clearTimeout(finishTimeout);
+  clearTimeout(resumeTimeout);
   finishTimeout = null;
+  resumeTimeout = null;
 
   timer = null;
   isTyping = false;
-  if (inputEl) inputEl.disabled = true;
+  if (inputEl) { inputEl.disabled = true; inputEl.readOnly = false; }
   if (startBtn) startBtn.disabled = false;
   if (stopBtn) stopBtn.classList.add('hidden');
   if (replayBtn) replayBtn.classList.add('hidden');
   if (typeof closeReplayModal === 'function') closeReplayModal();
 
   statusEl.textContent = isLearningSession ? 'LEARNING PASSAGE COMPLETE' : 'TEST COMPLETE';
+  updatePauseUI();
 
   renderPassage();
   updateHeatmap();
@@ -575,7 +653,7 @@ function finishTest() {
         mistakes,
         totalTyped,
         correctTyped,
-        elapsedSeconds: startTime ? Math.max(0, (Date.now() - startTime) / 1000) : 0
+        elapsedSeconds: startTime ? Math.max(0, getActiveElapsedMs() / 1000) : 0
       });
     }
     return;
@@ -603,7 +681,7 @@ function finishTest() {
   }
 
   lastResultSummary = '';
-  const elapsedSecStr = startTime ? ((Date.now() - startTime) / 1000).toFixed(1) : timeLeft;
+  const elapsedSecStr = startTime ? (getActiveElapsedMs() / 1000).toFixed(1) : timeLeft;
   const errorLabel = mistakes === 1 ? 'error' : 'errors';
   const cleanTag = mistakes === 0 ? ' (Clean run)' : '';
   if (timeLimit === 0) {
@@ -621,7 +699,7 @@ function finishTest() {
 
   if (startTime) {
     sessionReplayEvents.push({
-      t: Date.now() - startTime,
+      t: getActiveElapsedMs(),
       val: inputEl ? inputEl.value : '',
       cursor: inputEl ? inputEl.value.length : 0,
       wpm: finalWPM,
@@ -642,8 +720,13 @@ function resetTest(options = {}) {
   }
   clearInterval(timer);
   clearTimeout(finishTimeout);
+  clearTimeout(resumeTimeout);
+  resumeTimeout = null;
 finishTimeout = null;
 testState = 'READY';
+  pausedTotalMs = 0;
+  pauseStartedAt = null;
+  tickPhaseMs = 0;
   timer = null;
   isTyping = false;
   isPasting = false;
@@ -658,6 +741,7 @@ testState = 'READY';
   if (inputEl) {
     inputEl.value = '';
     inputEl.disabled = false;
+    inputEl.readOnly = false;
   }
   charStates = new Array(currentPassage.length).fill('');
   if (resultEl) resultEl.classList.add('hidden');
@@ -671,6 +755,7 @@ testState = 'READY';
   if (stopBtn) stopBtn.classList.add('hidden');
   if (replayBtn) replayBtn.classList.add('hidden');
   if (typeof closeReplayModal === 'function') closeReplayModal();
+  updatePauseUI();
 }
 
 function startLearningSession(passage, onComplete) {
@@ -710,7 +795,7 @@ function getLearningMetrics() {
     mistakes,
     totalTyped,
     correctTyped,
-    elapsedSeconds: startTime ? Math.max(0, (Date.now() - startTime) / 1000) : 0
+    elapsedSeconds: startTime ? Math.max(0, getActiveElapsedMs() / 1000) : 0
   };
 }
 
@@ -734,6 +819,7 @@ if (stopBtn) {
   });
 }
 
+if (pauseBtn) pauseBtn.addEventListener('click', togglePause);
 if (resetBtn) resetBtn.addEventListener('click', resetTest);
 if (nextBtn) {
   nextBtn.addEventListener('click', () => {
@@ -1816,6 +1902,29 @@ if (isBrowser) {
   });
 }
 
+// Pause/resume triggers: hidden tab auto-pauses (never auto-resumes); Esc toggles pause.
+function isAnyModalOpen() {
+  return [replayModal, customPassageModal, audioSettingsModal]
+    .some((m) => m && m.classList && !m.classList.contains('hidden'));
+}
+
+if (isBrowser && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) pauseTest();
+  });
+}
+
+if (isBrowser && typeof window.addEventListener === 'function') {
+  // Capture phase so Esc used to close a modal never also toggles pause.
+  window.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || event.repeat || isAnyModalOpen()) return;
+    if (testState === 'RUNNING' || testState === 'PAUSED') {
+      event.preventDefault();
+      togglePause();
+    }
+  }, true);
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     passages,
@@ -1830,6 +1939,10 @@ if (typeof module !== 'undefined' && module.exports) {
     resetTest,
     finishTest,
     startTimer,
+    pauseTest,
+    resumeTest,
+    togglePause,
+    getActiveElapsedMs,
     getTimeLimit: () => timeLimit,
     setTimeLimit: (v) => { timeLimit = v; },
     getTimeLeft: () => timeLeft,
@@ -1852,6 +1965,7 @@ if (typeof module !== 'undefined' && module.exports) {
       totalTyped,
       isTyping,
       testState,
+      pausedTotalMs,
       currentPassage,
       inputEl
     }),

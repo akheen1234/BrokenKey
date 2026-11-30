@@ -2006,3 +2006,11 @@ body.light-mode .profile-card {
 /* Learn Mode entry in the main feature toolbar. */
 .learn-mode-link{display:inline-flex;align-items:center;gap:3px;text-decoration:none}
 .learn-mode-link .soon{border-color:var(--accent);color:var(--accent)}
+
+/* ===== PAUSE / RESUME ===== */
+#pause-btn:not(:disabled){color:var(--accent);border-color:var(--accent)}
+body.is-paused #pause-btn{background:var(--accent);color:var(--accent-ink)}
+body.is-paused .passage{opacity:.45;filter:grayscale(.4)}
+body.is-paused .typing-input{opacity:.55;cursor:not-allowed}
+body.is-paused #status-label{color:#ffd13b}
+body.is-paused .live-dot{background:#ffd13b;outline-color:#ffd13b33}
